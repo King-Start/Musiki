@@ -1,16 +1,22 @@
 package app.lumora
 
 import android.net.Uri
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import com.agon.innertube.NewPipeExtractor
 import com.agon.innertube.YouTube
+import com.agon.innertube.models.AlbumItem
+import com.agon.innertube.models.ArtistItem
+import com.agon.innertube.models.EpisodeItem
+import com.agon.innertube.models.PlaylistItem
+import com.agon.innertube.models.PodcastItem
 import com.agon.innertube.models.SongItem
 import com.agon.innertube.models.WatchEndpoint
+import com.agon.innertube.models.YTItem
 import com.agon.innertube.models.YouTubeClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +27,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
+data class FeedChip(val title: String, val params: String)
+data class FeedSection(val title: String, val songs: List<Song>)
+data class StreamingFeed(val chips: List<FeedChip>, val sections: List<FeedSection>) {
+    val songs: List<Song> get() = sections.flatMap { it.songs }.distinctBy { it.videoId }
+}
+
+data class BrowseHit(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnail: String?,
+    val song: Song? = null,
+    val browseParams: String? = null
+)
+
 class StreamingRepository {
     suspend fun featured(): List<Song> = withContext(Dispatchers.IO) {
         try {
@@ -28,7 +50,7 @@ class StreamingRepository {
                 ?.flatMap { section -> section.items.filterIsInstance<SongItem>() }
                 ?.map { it.toLumoraSong() }
                 ?.distinctBy { it.videoId }
-                ?.take(30)
+                ?.take(40)
                 .orEmpty()
             home.ifEmpty { search("popular songs") }
         } catch (e: CancellationException) {
@@ -36,6 +58,27 @@ class StreamingRepository {
         } catch (e: Exception) {
             Timber.e(e, "Failed to load YouTube Music home")
             emptyList()
+        }
+    }
+
+    suspend fun homeFeed(params: String? = null): StreamingFeed = withContext(Dispatchers.IO) {
+        try {
+            val page = YouTube.home(params = params).getOrNull() ?: return@withContext StreamingFeed(emptyList(), emptyList())
+            val chips = page.chips.orEmpty().mapNotNull { chip ->
+                chip.endpoint?.params?.let { FeedChip(chip.title, it) }
+            }
+            val sections = page.sections.mapNotNull { section ->
+                val tracks = section.items.filterIsInstance<SongItem>()
+                    .map { it.toLumoraSong() }
+                    .distinctBy { it.videoId }
+                if (tracks.isEmpty()) null else FeedSection(section.title, tracks)
+            }
+            StreamingFeed(chips, sections)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Failed to load streaming home feed")
+            StreamingFeed(emptyList(), emptyList())
         }
     }
 
@@ -54,13 +97,106 @@ class StreamingRepository {
         }
     }
 
+    suspend fun moodGenres(): List<BrowseHit> = withContext(Dispatchers.IO) {
+        try {
+            YouTube.moodAndGenres().getOrNull().orEmpty().flatMap { group ->
+                group.items.map { item ->
+                    BrowseHit(
+                        id = item.endpoint.browseId,
+                        kind = "Genre",
+                        title = item.title,
+                        subtitle = group.title,
+                        thumbnail = null,
+                        browseParams = item.endpoint.params
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Unable to load mood and genre categories")
+            emptyList()
+        }
+    }
+
+    suspend fun searchCatalog(query: String, category: String): List<BrowseHit> = withContext(Dispatchers.IO) {
+        try {
+            val items: List<YTItem> = when (category) {
+                "Lagu" -> YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrNull()?.items.orEmpty()
+                "Album" -> YouTube.search(query, YouTube.SearchFilter.FILTER_ALBUM).getOrNull()?.items.orEmpty()
+                "Artis" -> YouTube.search(query, YouTube.SearchFilter.FILTER_ARTIST).getOrNull()?.items.orEmpty()
+                "Playlist" -> {
+                    val featured = YouTube.search(query, YouTube.SearchFilter.FILTER_FEATURED_PLAYLIST).getOrNull()?.items.orEmpty()
+                    val community = YouTube.search(query, YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST).getOrNull()?.items.orEmpty()
+                    featured + community
+                }
+                "Podcast" -> YouTube.search(query, YouTube.SearchFilter.FILTER_PODCAST).getOrNull()?.items.orEmpty()
+                else -> YouTube.searchSummary(query).getOrNull()?.summaries?.flatMap { it.items }.orEmpty()
+            }
+            items.mapNotNull { it.toBrowseHit() }.distinctBy { "${it.kind}:${it.id}" }.take(60)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Typed YouTube Music search failed for $category")
+            emptyList()
+        }
+    }
+
+    suspend fun openBrowseHit(hit: BrowseHit): List<Song> = withContext(Dispatchers.IO) {
+        try {
+            when (hit.kind) {
+                "Lagu" -> listOfNotNull(hit.song)
+                "Album" -> YouTube.album(hit.id).getOrNull()?.songs.orEmpty().map { it.toLumoraSong() }
+                "Artis" -> YouTube.artist(hit.id).getOrNull()?.sections.orEmpty()
+                    .flatMap { it.items.filterIsInstance<SongItem>() }
+                    .map { it.toLumoraSong() }
+                "Playlist" -> YouTube.playlist(hit.id).getOrNull()?.songs.orEmpty().map { it.toLumoraSong() }
+                "Podcast" -> YouTube.podcast(hit.id).getOrNull()?.episodes.orEmpty().map { it.asSongItem().toLumoraSong() }
+                "Genre" -> YouTube.browse(hit.id, hit.browseParams).getOrNull()?.items.orEmpty()
+                    .flatMap { it.items.filterIsInstance<SongItem>() }
+                    .map { it.toLumoraSong() }
+                "Chart" -> YouTube.getChartsPage().getOrNull()?.sections.orEmpty()
+                    .flatMap { it.items.filterIsInstance<SongItem>() }
+                    .map { it.toLumoraSong() }
+                else -> emptyList()
+            }.distinctBy { it.videoId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Unable to open ${hit.kind} ${hit.id}")
+            emptyList()
+        }
+    }
+
+    suspend fun lyrics(videoId: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val endpoint = YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull()?.lyricsEndpoint ?: return@withContext null
+            YouTube.lyrics(endpoint).getOrNull()?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Lyrics unavailable for $videoId")
+            null
+        }
+    }
+
+    suspend fun related(videoId: String): List<Song> = withContext(Dispatchers.IO) {
+        try {
+            val endpoint = YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull()?.relatedEndpoint ?: return@withContext emptyList()
+            YouTube.related(endpoint).getOrNull()?.songs.orEmpty().map { it.toLumoraSong() }.distinctBy { it.videoId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Related songs unavailable for $videoId")
+            emptyList()
+        }
+    }
+
     suspend fun streamUrl(videoId: String): String = withContext(Dispatchers.IO) {
         val androidUrl = tryClient(videoId, YouTubeClient.ANDROID_NO_SDK)
         if (androidUrl.isNotBlank()) return@withContext androidUrl
-
         val tvUrl = tryClient(videoId, YouTubeClient.TVHTML5_SIMPLY_EMBEDDED_PLAYER)
         if (tvUrl.isNotBlank()) return@withContext tvUrl
-
         try {
             val streams = NewPipeExtractor.newPipePlayer(videoId)
             val preferred = listOf(251, 140, 250, 249, 139)
@@ -94,6 +230,21 @@ class StreamingRepository {
         }
     }
 
+    private fun YTItem.toBrowseHit(): BrowseHit? = when (this) {
+        is SongItem -> {
+            val song = toLumoraSong()
+            BrowseHit(id, "Lagu", title, song.artist, thumbnail, song)
+        }
+        is EpisodeItem -> {
+            val song = asSongItem().toLumoraSong()
+            BrowseHit(id, "Podcast", title, author?.name.orEmpty(), thumbnail, song)
+        }
+        is AlbumItem -> BrowseHit(browseId, "Album", title, artists.orEmpty().joinToString(", ") { it.name }, thumbnail)
+        is ArtistItem -> BrowseHit(id, "Artis", title, "Artis", thumbnail)
+        is PlaylistItem -> BrowseHit(id.removePrefix("VL"), "Playlist", title, author?.name.orEmpty(), thumbnail)
+        is PodcastItem -> BrowseHit(id, "Podcast", title, author?.name.orEmpty(), thumbnail)
+    }
+
     private fun SongItem.toLumoraSong() = Song(
         id = id.hashCode().toLong(),
         title = title,
@@ -117,6 +268,8 @@ object OnlinePlayback {
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    val queueSnapshot: List<Song> get() = queue.toList()
+    val queueIndex: Int get() = index
 
     fun reportPlaybackError(message: String?) {
         isResolving = false
@@ -129,6 +282,13 @@ object OnlinePlayback {
         index = startIndex
         currentSong = tracks[startIndex]
         playCurrent()
+    }
+
+    fun playQueueAt(position: Int) {
+        if (position in queue.indices) {
+            index = position
+            playCurrent()
+        }
     }
 
     private fun playCurrent() {

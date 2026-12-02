@@ -2,14 +2,18 @@ package app.lumora
 
 import android.Manifest
 import android.app.Application
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.audiofx.Equalizer as Eq
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -379,8 +383,16 @@ private fun SongGrid(songs: List<Song>, onPlay: (List<Song>, Int) -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(songs: List<Song>, loading: Boolean, onPlay: (List<Song>, Int) -> Unit, onSearch: () -> Unit) {
-    var mood by remember { mutableStateOf("Santai") }
+private fun HomeScreen(
+    songs: List<Song>,
+    feedSections: List<FeedSection>,
+    feedChips: List<FeedChip>,
+    loading: Boolean,
+    onPlay: (List<Song>, Int) -> Unit,
+    onSearch: () -> Unit,
+    onChipSelected: (FeedChip) -> Unit
+) {
+    var mood by remember(feedChips) { mutableStateOf(feedChips.firstOrNull()?.title ?: "Santai") }
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val greeting = when {
         hour < 11 -> "Selamat pagi"
@@ -392,8 +404,12 @@ private fun HomeScreen(songs: List<Song>, loading: Boolean, onPlay: (List<Song>,
         PageTitle("Beranda") { IconButton(onClick = onSearch) { Icon(Icons.Rounded.Search, "Cari", tint = Ui.text) } }
         Text(greeting, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.text, modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            listOf("Santai", "Perjalanan", "Energik", "Tidur", "Fokus", "Semangat").forEach { label ->
-                FilterPill(label, mood == label) { mood = label }
+            val chips = feedChips.ifEmpty { listOf("Santai", "Perjalanan", "Energik", "Tidur", "Fokus", "Semangat").map { FeedChip(it, "") } }
+            chips.forEach { chip ->
+                FilterPill(chip.title, mood == chip.title) {
+                    mood = chip.title
+                    if (chip.params.isNotBlank()) onChipSelected(chip)
+                }
             }
         }
         if (songs.isEmpty()) {
@@ -403,6 +419,10 @@ private fun HomeScreen(songs: List<Song>, loading: Boolean, onPlay: (List<Song>,
         } else {
             SectionHeader("Andalanmu")
             SongGrid(songs, onPlay)
+            val catalogSections = feedSections.filter { it.songs.isNotEmpty() }
+            catalogSections.forEach { section ->
+                SongRail(section.title, section.songs, onPlay, "Lihat semua")
+            }
             val mixTracks = songs.take(6)
             if (mixTracks.isNotEmpty()) {
                 SectionHeader("Mix untukmu", "Lihat semua")
@@ -431,23 +451,52 @@ private fun HomeScreen(songs: List<Song>, loading: Boolean, onPlay: (List<Song>,
 }
 
 @Composable
-private fun SearchScreen(onPlay: (List<Song>, Int) -> Unit, searchOnline: suspend (String) -> List<Song>) {
+private fun BrowseRow(hit: BrowseHit, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 7.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(54.dp).clip(if (hit.kind == "Artis") CircleShape else RoundedCornerShape(10.dp)).background(Ui.tile), contentAlignment = Alignment.Center) {
+            if (!hit.thumbnail.isNullOrBlank()) AsyncImage(hit.thumbnail, contentDescription = hit.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Icon(Icons.Rounded.MusicNote, null, tint = Ui.secondary)
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(hit.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Ui.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(listOf(hit.kind, hit.subtitle).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Ui.secondary, fontSize = 12.sp)
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = "Buka ${hit.title}", tint = Ui.secondary)
+    }
+}
+
+@Composable
+private fun SearchScreen(
+    onPlay: (List<Song>, Int) -> Unit,
+    searchOnline: suspend (String, String) -> List<BrowseHit>,
+    moodGenres: List<BrowseHit>,
+    onOpenHit: (BrowseHit) -> Unit
+) {
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(emptyList<Song>()) }
+    var results by remember { mutableStateOf(emptyList<BrowseHit>()) }
     var loading by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) }
-    val categories = listOf("Semua", "Lagu", "Artis", "Album", "Playlist")
+    val categories = listOf("Semua", "Lagu", "Artis", "Album", "Playlist", "Podcast")
+    val category = categories[filter]
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            query = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+        }
+    }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, category) {
         val term = query.trim()
         if (term.length < 2) {
             results = emptyList()
             loading = false
             return@LaunchedEffect
         }
-        delay(400)
+        delay(350)
         loading = true
-        results = searchOnline(term)
+        results = searchOnline(term, category)
         loading = false
     }
 
@@ -460,7 +509,7 @@ private fun SearchScreen(onPlay: (List<Song>, Int) -> Unit, searchOnline: suspen
             Icon(Icons.Rounded.Search, contentDescription = null, tint = Ui.secondary)
             Spacer(Modifier.width(10.dp))
             Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text("Cari lagu atau artis", color = Ui.secondary, fontSize = 15.sp)
+                if (query.isEmpty()) Text("Cari lagu, album, atau artis", color = Ui.secondary, fontSize = 15.sp)
                 BasicTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -472,6 +521,18 @@ private fun SearchScreen(onPlay: (List<Song>, Int) -> Unit, searchOnline: suspen
             if (query.isNotEmpty()) IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Hapus pencarian", tint = Ui.secondary, modifier = Modifier.size(18.dp))
             }
+            IconButton(onClick = {
+                runCatching {
+                    voiceLauncher.launch(
+                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan lagu, album, atau artis")
+                    )
+                }
+            }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Mic, contentDescription = "Cari dengan suara", tint = Ui.text, modifier = Modifier.size(20.dp))
+            }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -479,27 +540,98 @@ private fun SearchScreen(onPlay: (List<Song>, Int) -> Unit, searchOnline: suspen
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 160.dp)) {
             if (query.trim().length < 2) {
-                SectionHeader("Jelajahi")
-                listOf("Pop", "Dangdut", "Hip-hop", "Rock", "Indie", "Santai", "Semangat", "Galau", "Akustik", "K-Pop", "Jazz", "Fokus").chunked(2).forEach { row ->
+                SectionHeader("Chart populer")
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFF4C42A8), Color(0xFFDB557D))))
+                            .clickable { onOpenHit(BrowseHit("FEmusic_charts", "Chart", "Chart musik", "Lagu populer", null)) }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) { Text("Chart musik · lihat lagu populer", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                }
+                SectionHeader("Mood & genre")
+                val actualCategories = moodGenres.take(24)
+                val browseItems = actualCategories.chunked(2)
+                if (actualCategories.isNotEmpty()) browseItems.forEach { row ->
                     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { genre ->
+                        row.forEach { categoryItem ->
                             Box(
                                 Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(12.dp)).background(Ui.surface)
-                                    .clickable { query = genre }.padding(horizontal = 14.dp),
+                                    .clickable { onOpenHit(categoryItem) }.padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.CenterStart
-                            ) { Text(genre, color = Ui.text, fontWeight = FontWeight.Medium) }
+                            ) {
+                                Column {
+                                    Text(categoryItem.title, color = Ui.text, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(categoryItem.subtitle, color = Ui.secondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                else listOf("Pop", "Dangdut", "Hip-hop", "Rock", "Indie", "Santai", "Semangat", "Galau", "Akustik", "K-Pop", "Jazz", "Fokus").chunked(2).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { genre ->
+                            Box(Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(12.dp)).background(Ui.surface).clickable { query = genre }.padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                                Text(genre, color = Ui.text, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
-                Text("Cari di katalog streaming Lumora", color = Ui.secondary, fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp))
+                Text("Cari katalog musik streaming", color = Ui.secondary, fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp))
             } else {
-                SectionHeader(if (loading) "Mencari…" else "Hasil pencarian", if (results.isNotEmpty()) "Putar semua" else null) {
-                    if (results.isNotEmpty()) onPlay(results, 0)
+                val playable = results.mapNotNull { it.song }
+                SectionHeader(if (loading) "Mencari…" else "Hasil · $category", if (playable.isNotEmpty()) "Putar semua" else null) {
+                    if (playable.isNotEmpty()) onPlay(playable, 0)
                 }
-                if (loading && results.isEmpty()) Text("Mencari lagu…", color = Ui.secondary)
+                if (loading && results.isEmpty()) Text("Mencari di katalog streaming…", color = Ui.secondary)
                 else if (!loading && results.isEmpty()) Text("Tidak ada hasil. Coba kata kunci lain.", color = Ui.secondary)
-                else results.forEachIndexed { index, song -> TrackRow(song, { onPlay(results, index) }) }
+                else results.forEach { hit ->
+                    BrowseRow(hit) {
+                        val song = hit.song
+                        if (song != null) {
+                            val index = playable.indexOfFirst { it.videoId == song.videoId }.coerceAtLeast(0)
+                            onPlay(playable, index)
+                        } else onOpenHit(hit)
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun CatalogDetailScreen(
+    hit: BrowseHit,
+    songs: List<Song>,
+    loading: Boolean,
+    onPlay: (List<Song>, Int) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp).padding(bottom = 165.dp)) {
+        PageTitle(hit.kind) { IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Kembali", tint = Ui.text) } }
+        Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(210.dp).clip(if (hit.kind == "Artis") CircleShape else RoundedCornerShape(18.dp)).background(Ui.tile), contentAlignment = Alignment.Center) {
+                if (!hit.thumbnail.isNullOrBlank()) AsyncImage(hit.thumbnail, hit.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Icon(Icons.Rounded.MusicNote, null, tint = Ui.secondary, modifier = Modifier.size(52.dp))
+            }
+        }
+        Text(hit.title, color = Ui.text, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(listOf(hit.kind, hit.subtitle).filter { it.isNotBlank() }.joinToString(" · "), color = Ui.secondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { if (songs.isNotEmpty()) onPlay(songs, 0) }, enabled = songs.isNotEmpty(), colors = ButtonDefaults.buttonColors(containerColor = Ui.active)) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Ui.onActive); Text("Putar", color = Ui.onActive)
+            }
+            OutlinedButton(onClick = { if (songs.isNotEmpty()) onPlay(songs.shuffled(), 0) }, enabled = songs.isNotEmpty()) {
+                Icon(Icons.Rounded.Shuffle, null, tint = Ui.text); Text("Acak", color = Ui.text)
+            }
+        }
+        SectionHeader(if (songs.isEmpty()) "Lagu" else "Lagu · ${songs.size}")
+        when {
+            loading -> Text("Memuat katalog streaming…", color = Ui.secondary)
+            songs.isEmpty() -> Text("Daftar lagu belum tersedia untuk item ini.", color = Ui.secondary)
+            else -> songs.forEachIndexed { index, song -> TrackRow(song, { onPlay(songs, index) }) }
         }
     }
 }
@@ -630,7 +762,7 @@ private fun ProfileScreen(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         ProfileGroup {
-            ProfileRow(Icons.Rounded.Info, "Tentang Lumora", "Versi 1.1") { onOpen("abt") }
+            ProfileRow(Icons.Rounded.Info, "Tentang Lumora", "Versi 1.2") { onOpen("abt") }
         }
     }
 }
@@ -831,7 +963,14 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-private fun FullPlayer(song: Song?, ui: PlaybackUi, onClose: () -> Unit, onAddToPlaylist: () -> Unit) {
+private fun FullPlayer(
+    song: Song?,
+    ui: PlaybackUi,
+    onClose: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onShowQueue: () -> Unit,
+    onShowLyrics: () -> Unit
+) {
     val track = song
     Column(
         Modifier.fillMaxSize().background(Ui.background).statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp),
@@ -840,6 +979,8 @@ private fun FullPlayer(song: Song?, ui: PlaybackUi, onClose: () -> Unit, onAddTo
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, "Tutup", tint = Ui.text) }
             Text("Sedang diputar", Modifier.weight(1f), color = Ui.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = onShowLyrics, enabled = track != null) { Icon(Icons.Rounded.Description, "Lirik", tint = Ui.text) }
+            IconButton(onClick = onShowQueue) { Icon(Icons.Rounded.QueueMusic, "Antrean", tint = Ui.text) }
             IconButton(onClick = onAddToPlaylist) { Icon(Icons.Rounded.PlaylistAdd, "Tambahkan ke playlist", tint = Ui.text) }
         }
         Spacer(Modifier.weight(0.4f))
@@ -923,6 +1064,57 @@ private fun PlaylistPickerDialog(song: Song, onDismiss: () -> Unit, onChoose: (S
 }
 
 @Composable
+private fun QueueDialog(queue: List<Song>, currentIndex: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Antrean · ${queue.size}") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                if (queue.isEmpty()) Text("Antrean masih kosong.", color = Ui.secondary)
+                queue.forEachIndexed { index, song ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (index == currentIndex) Ui.tile else Color.Transparent)
+                            .clickable { onSelect(index) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Cover(song, Modifier.size(42.dp), 8.dp)
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(song.title, color = Ui.text, fontSize = 13.sp, fontWeight = if (index == currentIndex) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Ui.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (index == currentIndex) Icon(Icons.Rounded.Equalizer, "Sedang diputar", tint = Ui.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } }
+    )
+}
+
+@Composable
+private fun LyricsDialog(song: Song, lyrics: String?, loading: Boolean, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Lirik · ${song.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    when {
+                        loading -> "Memuat lirik…"
+                        lyrics.isNullOrBlank() -> "Lirik tidak tersedia untuk lagu ini."
+                        else -> lyrics
+                    },
+                    color = Ui.text,
+                    lineHeight = 22.sp
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } }
+    )
+}
+
+@Composable
 fun Lumora() {
     val dark = St.mode == 2
     val bg = if (dark) Color(0xFF101114) else Ui.background
@@ -930,20 +1122,46 @@ fun Lumora() {
     val surface = if (dark) Color(0xFF1C1D21) else Ui.surface
     val repository = remember { StreamingRepository() }
     var songs by remember { mutableStateOf(emptyList<Song>()) }
+    var feed by remember { mutableStateOf(StreamingFeed(emptyList(), emptyList())) }
+    var moodGenres by remember { mutableStateOf(emptyList<BrowseHit>()) }
+    var feedParams by remember { mutableStateOf<String?>(null) }
     var loadingFeed by remember { mutableStateOf(true) }
     var tab by remember { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf<String?>(null) }
+    var catalogHit by remember { mutableStateOf<BrowseHit?>(null) }
+    var catalogSongs by remember { mutableStateOf(emptyList<Song>()) }
+    var catalogLoading by remember { mutableStateOf(false) }
     var fullPlayer by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var lyricsSong by remember { mutableStateOf<Song?>(null) }
+    var lyricsText by remember { mutableStateOf<String?>(null) }
+    var lyricsLoading by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var playlistPickSong by remember { mutableStateOf<Song?>(null) }
     var addAfterCreate by remember { mutableStateOf<Song?>(null) }
     val playerUi = rememberPlaybackUi()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(feedParams) {
         loadingFeed = true
-        songs = repository.featured()
+        feed = repository.homeFeed(feedParams)
+        songs = feed.songs.ifEmpty { repository.featured() }
         loadingFeed = false
+    }
+    LaunchedEffect(Unit) {
         try { eqObj = Eq(0, App.pl.audioSessionId) } catch (_: Exception) { }
+        moodGenres = repository.moodGenres()
+    }
+    LaunchedEffect(catalogHit?.kind, catalogHit?.id) {
+        val hit = catalogHit ?: return@LaunchedEffect
+        catalogLoading = true
+        catalogSongs = repository.openBrowseHit(hit)
+        catalogLoading = false
+    }
+    LaunchedEffect(lyricsSong?.videoId) {
+        val track = lyricsSong ?: return@LaunchedEffect
+        lyricsLoading = true
+        lyricsText = repository.lyrics(track.videoId)
+        lyricsLoading = false
     }
     LaunchedEffect(St.sleepAt) {
         if (St.sleepAt > 0L) {
@@ -957,8 +1175,12 @@ fun Lumora() {
 
     val librarySongs = (songs + St.cachedTracks).distinctBy { it.id }
     val currentSong = OnlinePlayback.currentSong ?: librarySongs.find { it.id.toString() == playerUi.mediaId }
-    BackHandler(fullPlayer || detail != null) {
-        if (fullPlayer) fullPlayer = false else detail = null
+    BackHandler(fullPlayer || detail != null || catalogHit != null) {
+        when {
+            fullPlayer -> fullPlayer = false
+            catalogHit != null -> catalogHit = null
+            else -> detail = null
+        }
     }
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme(background = bg, surface = surface, onBackground = fg, onSurface = fg) else lightColorScheme(background = bg, surface = surface, onBackground = fg, onSurface = fg)) {
@@ -967,9 +1189,23 @@ fun Lumora() {
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when {
+                            catalogHit != null -> CatalogDetailScreen(catalogHit!!, catalogSongs, catalogLoading, ::playSongs) { catalogHit = null }
                             detail != null -> DetailScreen(detail!!, librarySongs, ::playSongs) { detail = null }
-                            tab == 0 -> HomeScreen(songs, loadingFeed, ::playSongs) { tab = 1 }
-                            tab == 1 -> SearchScreen(::playSongs) { query -> repository.search(query) }
+                            tab == 0 -> HomeScreen(
+                                songs = songs,
+                                feedSections = feed.sections,
+                                feedChips = feed.chips,
+                                loading = loadingFeed,
+                                onPlay = ::playSongs,
+                                onSearch = { tab = 1 },
+                                onChipSelected = { chip -> feedParams = chip.params }
+                            )
+                            tab == 1 -> SearchScreen(
+                                onPlay = ::playSongs,
+                                searchOnline = { query, category -> repository.searchCatalog(query, category) },
+                                moodGenres = moodGenres,
+                                onOpenHit = { hit -> detail = null; catalogSongs = emptyList(); catalogHit = hit }
+                            )
                             tab == 2 -> LibraryScreen(
                                 librarySongs,
                                 ::playSongs,
@@ -989,7 +1225,14 @@ fun Lumora() {
                     }
                 }
                 if (fullPlayer) {
-                    FullPlayer(currentSong, playerUi, { fullPlayer = false }) { playlistPickSong = currentSong }
+                    FullPlayer(
+                        currentSong,
+                        playerUi,
+                        { fullPlayer = false },
+                        { playlistPickSong = currentSong },
+                        { showQueue = true },
+                        { currentSong?.let { lyricsSong = it; lyricsText = null } }
+                    )
                 }
             }
             if (showCreatePlaylist) CreatePlaylistDialog(
@@ -1009,6 +1252,13 @@ fun Lumora() {
                     onCreate = { addAfterCreate = song; playlistPickSong = null; showCreatePlaylist = true }
                 )
             }
+            if (showQueue) QueueDialog(
+                queue = OnlinePlayback.queueSnapshot,
+                currentIndex = OnlinePlayback.queueIndex,
+                onDismiss = { showQueue = false },
+                onSelect = { index -> OnlinePlayback.playQueueAt(index); showQueue = false }
+            )
+            lyricsSong?.let { song -> LyricsDialog(song, lyricsText, lyricsLoading) { lyricsSong = null } }
         }
     }
 }
