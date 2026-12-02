@@ -1,14 +1,9 @@
-# Lumora
+# Lumora Android
 
-Pemutar musik Android (Kotlin + Jetpack Compose) bergaya liquid glass. Tema bisa diganti dan warna tampilan berubah mengikuti irama musik.
+Lumora adalah aplikasi musik berbasis streaming dengan katalog dan pencarian YouTube Music melalui Innertube, pemutar latar berbasis Media3, pustaka, favorit, dan playlist yang menyimpan metadata lagu streaming. UI terang Lumora kini memakai pola katalog musik dengan kartu album, daftar lagu, mini-player, navigasi bawah, pustaka, dan pengaturan seperti pada screenshot referensi. Aplikasi ini tidak menampilkan WebView/halaman YouTube Music, tidak memindai atau memutar koleksi audio lokal, dan tidak meminta izin akses audio perangkat.
 
-## Build APK lewat GitHub
-1. Upload seluruh isi folder ini ke repositori GitHub (pastikan folder `.github/workflows/build.yml` ikut).
-2. Buka tab **Actions**, workflow **Build APK** berjalan otomatis setiap push (bisa juga dijalankan manual lewat *Run workflow*).
-3. Setelah selesai (sekitar 5 menit), buka run tersebut lalu unduh artifact **Lumora-APK**.
-4. Untuk APK langsung di halaman **Releases**, buat tag, contoh: `git tag v1.0 && git push origin v1.0`.
+## Membuka dan membangun
 
-APK yang dihasilkan adalah debug build yang sudah bertanda tangan debug, jadi langsung bisa dipasang.
+Buka folder proyek ini di Android Studio versi yang mendukung Android Gradle Plugin 8.7.3, gunakan JDK 17 atau lebih baru, dan pasang Android SDK Platform 35. Setelah sinkronisasi Gradle selesai, jalankan konfigurasi `app` atau gunakan `./gradlew :app:assembleDebug`.
 
-## Build lokal
-Buka di Android Studio (Hedgehog atau lebih baru), JDK 17, Gradle 8.7, lalu Run.
+Koneksi internet diperlukan untuk katalog, pencarian, dan pemutaran stream. Hasil stream bergantung pada ketersediaan sumber dan perubahan layanan pihak ketiga.
